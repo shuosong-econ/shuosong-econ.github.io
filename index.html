@@ -17,6 +17,14 @@
     <meta property="og:url" content="https://shuosong-econ.github.io/" />
     <link rel="canonical" href="https://shuosong-econ.github.io/" />
     <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+    <style>
+      .js body[data-phase="sealed"] #app {
+        visibility: hidden;
+      }
+    </style>
     <link rel="stylesheet" href="styles.css" />
     <title>Shuo Song — An Open Archive</title>
     <script src="script.js" type="module"></script>
@@ -605,8 +613,8 @@
       <footer class="system-footer mono">
         <span id="session-label">VISITOR PROTOCOL / AWAITING ENTRY</span
         ><span id="route-indicator">SS—ARCHIVE</span
-        ><button id="replay-intro">
-          Begin again <span aria-hidden="true">⟳</span>
+        ><button id="sign-out" type="button">
+          Sign out <span aria-hidden="true">↗</span>
         </button>
       </footer>
     </div>
