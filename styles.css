@@ -2792,6 +2792,12 @@ body:has(dialog[open]) {
 .js body[data-phase="sealed"] #app {
   visibility: hidden;
 }
+/* Restore a completed visit without replaying the stack or page transitions. */
+body.restoring #app,
+body.restoring #app * {
+  transition: none !important;
+  animation: none !important;
+}
 .entry {
   position: fixed;
   inset: 0;

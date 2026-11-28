@@ -1,4 +1,5 @@
 import { createCalabiYauRenderer } from "./calabi-yau.mjs";
+import { createVisitStore } from "./visitor-session.mjs";
 
 (() => {
   const $ = (selector, scope = document) => scope.querySelector(selector);
@@ -10,6 +11,10 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
   const app = $("#app");
   const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
   const mobileLayout = matchMedia("(max-width: 680px)");
+  const visitStore = createVisitStore(() => sessionStorage);
+  let visit = visitStore.read();
+  let restoring = false;
+  let galleryFilter = "all";
   const storage = {
     get(key) {
       try {
@@ -49,6 +54,23 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
   let reliefTime = 0;
   let reliefDirty = true;
   let ambientVisible = true;
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  function saveVisit() {
+    if (!visit || restoring) return;
+    Object.assign(visit, {
+      discovered,
+      slab: selectedSlab,
+      photo: currentPhoto,
+      filter: galleryFilter,
+      view,
+      scroll: window.scrollY,
+    });
+    visitStore.write(visit);
+  }
+  window.addEventListener("pagehide", saveVisit);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveVisit();
+  });
   const names = {
     archive: "The collection",
     intro: "Intro",
@@ -305,12 +327,16 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
   }
   $$("[data-select]").forEach((button) => {
     button.addEventListener("click", () => {
-      if (!busy) selectSlab(Number(button.dataset.select));
+      if (!busy) {
+        selectSlab(Number(button.dataset.select));
+        saveVisit();
+      }
     });
     button.addEventListener("keydown", (event) => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
         selectSlab(selectedSlab + (event.key === "ArrowLeft" ? -1 : 1), true);
+        saveVisit();
       }
     });
   });
@@ -348,6 +374,7 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     scheduleAtmosphere();
     reliefDirty = true;
     scheduleRelief();
+    saveVisit();
   }
   function writeHash(next, replace = false) {
     if (location.hash !== `#${next}`)
@@ -577,7 +604,7 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
   });
   $("#light-leak").addEventListener("click", () => navigate("gallery"));
 
-  // Admission deliberately has no remembered "visited" flag. Every reload is a new arrival.
+  // A visit belongs to this tab and survives reloads until explicit sign-out.
   function clearBoot() {
     bootVersion++;
     bootTimers.forEach(clearTimeout);
@@ -643,6 +670,9 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     document.title = "Beyond this point.";
     selectSlab(0);
     visitorName = "";
+    discovered = false;
+    renderGallery("all");
+    void choosePhoto(0, true);
     entryReady = false;
     $("#visitor-name").value = "";
     $("#visitor-name").readOnly = false;
@@ -706,11 +736,17 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
       const country = clean(place.country);
       const label = [...new Set([city, country].filter(Boolean))].join(", ");
       if (!label) throw new Error("Location unavailable");
-      if (version === arrivalVersion)
+      if (version === arrivalVersion && visit) {
         $("#visitor-location").textContent = label;
+        visit.location = label;
+        saveVisit();
+      }
     } catch {
-      if (version === arrivalVersion)
+      if (version === arrivalVersion && visit) {
         $("#visitor-location").textContent = "Somewhere on Earth";
+        visit.location = "Somewhere on Earth";
+        saveVisit();
+      }
     } finally {
       clearTimeout(timeout);
       if (locationRequest === controller) locationRequest = null;
@@ -720,8 +756,7 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     $("#visitor-greeting").textContent = visitorName
       ? `Welcome, ${visitorName}.`
       : "Welcome, traveller.";
-    $("#visitor-pass").textContent =
-      `V—${String(Math.floor(Math.random() * 10000)).padStart(4, "0")}`;
+    $("#visitor-pass").textContent = visit.pass;
     $("#session-label").textContent = visitorName
       ? `VISITOR / ${visitorName}`
       : "VISITOR / ANONYMOUS";
@@ -731,7 +766,8 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
       if (!document.hidden) updateVisitorClock();
     }, 15000);
     // Independent of admission: an offline/limited lookup never delays the reveal.
-    void locateVisitor(arrivalVersion);
+    if (visit.location) $("#visitor-location").textContent = visit.location;
+    else void locateVisitor(arrivalVersion);
   }
 
   // A minimum-jerk curve has zero velocity AND acceleration at both ends.
@@ -833,8 +869,15 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     if (button.disabled || busy || !entryReady) return;
     const name = $("#visitor-name").value.trim().slice(0, 48);
     if (!anonymous && !name) return;
-    // No storage, URL or HTML interpolation: this name is only an in-memory greeting.
+    // Tab-local session storage only; the name is rendered as text, never sent.
     visitorName = anonymous ? "" : name;
+    visit = {
+      version: 1,
+      name: visitorName,
+      pass: `V—${String(Math.floor(Math.random() * 10000)).padStart(4, "0")}`,
+      location: null,
+    };
+    saveVisit();
     clearBoot();
     setBusy(true);
     syncEntryActions();
@@ -883,8 +926,15 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     readyEntry();
     $("#enter-anonymously").focus();
   });
-  $("#replay-intro").addEventListener("click", async () => {
+  $("#sign-out").addEventListener("click", async () => {
     if (busy) return;
+    // Revoke admission before the fade, including a reload during sign-out.
+    visit = null;
+    visitStore.clear();
+    arrivalVersion++;
+    locationRequest?.abort();
+    clearInterval(visitorClockTimer);
+    writeHash("archive", true);
     setBusy(true);
     const veil = $("#transition-veil");
     await animate(veil, [{ opacity: 0 }, { opacity: 1 }], {
@@ -895,9 +945,24 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     showEntry();
     veil.style.opacity = "0";
   });
-  // BFCache restores are arrivals too, but internal hash navigation never restarts the protocol.
+  // BFCache retains the live document. Reconcile sign-out without replaying entry.
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted) showEntry();
+    if (!event.persisted) return;
+    const savedVisit = visitStore.read();
+    if (visit?.pass !== savedVisit?.pass || visit?.name !== savedVisit?.name) {
+      // A different document in this tab may have signed out or begun a new visit.
+      // Reinitialize rather than allowing its cached animations to restore old state.
+      visit = null;
+      restoring = true;
+      setPhase("sealed");
+      window.location.reload();
+      return;
+    }
+    updateVisitorClock();
+    reliefDirty = true;
+    atmosphereDirty = true;
+    scheduleRelief();
+    scheduleAtmosphere();
   });
   $("#motion-toggle").addEventListener("click", () => {
     paused = !paused;
@@ -1067,10 +1132,42 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     imageCache.set(index, ready);
     return ready;
   }
+  function displayPhoto(photo, source) {
+    const image = $("#exhibit-image");
+    image.src = source;
+    displayedPhoto = photo.index;
+    image.alt = photo.title;
+    $("#photo-title").textContent = photo.title;
+    $("#photo-location").textContent = photo.location.toUpperCase();
+    $("#photo-counter").textContent = String(photo.index + 1).padStart(2, "0");
+    $("#enlarge-photo").setAttribute(
+      "aria-label",
+      `Enlarge photograph: ${photo.title}`,
+    );
+    $$(".film-frame").forEach((button, i) => {
+      if (i === photo.index) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    });
+    const activeThumb = $(`[data-photo="${photo.index}"]`, $("#filmstrip"));
+    if (view === "gallery" && activeThumb) {
+      const strip = $("#filmstrip");
+      strip.scrollTo({
+        left:
+          activeThumb.offsetLeft -
+          strip.offsetLeft -
+          strip.clientWidth / 2 +
+          activeThumb.offsetWidth / 2,
+        behavior: paused || restoring ? "instant" : "smooth",
+      });
+    }
+  }
   async function choosePhoto(index, instant = false) {
     currentPhoto = (index + photos.length) % photos.length;
+    saveVisit();
     const request = ++photoRequest;
     const photo = photos[currentPhoto];
+    // Restore the correct photo and caption immediately; decoding never gates the page.
+    if (instant) displayPhoto(photo, `assets/photos/${photo.stem}-large.webp`);
     const prepared = await preparePhoto(currentPhoto);
     if (request !== photoRequest) return;
     photoAnimations.forEach((animation) => animation.cancel());
@@ -1092,33 +1189,8 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
       }
       if (request !== photoRequest) return;
     }
-    image.src = prepared?.src || `figures/${photo.file}`;
-    displayedPhoto = currentPhoto;
-    image.alt = photo.title;
-    $("#photo-title").textContent = photo.title;
-    $("#photo-location").textContent = photo.location.toUpperCase();
-    $("#photo-counter").textContent = String(currentPhoto + 1).padStart(2, "0");
+    displayPhoto(photo, prepared?.src || `figures/${photo.file}`);
     if (prepared) updateAtmosphere(prepared);
-    $("#enlarge-photo").setAttribute(
-      "aria-label",
-      `Enlarge photograph: ${photo.title}`,
-    );
-    $$(".film-frame").forEach((button, i) => {
-      if (i === currentPhoto) button.setAttribute("aria-current", "true");
-      else button.removeAttribute("aria-current");
-    });
-    const activeThumb = $(`[data-photo="${currentPhoto}"]`, $("#filmstrip"));
-    if (view === "gallery" && activeThumb) {
-      const strip = $("#filmstrip");
-      strip.scrollTo({
-        left:
-          activeThumb.offsetLeft -
-          strip.offsetLeft -
-          strip.clientWidth / 2 +
-          activeThumb.offsetWidth / 2,
-        behavior: paused ? "instant" : "smooth",
-      });
-    }
     photoAnimations.forEach((animation) => animation.cancel());
     photoAnimations = [];
     if (!instant && !paused) {
@@ -1192,6 +1264,13 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     { passive: true },
   );
   function renderGallery(category = "all") {
+    galleryFilter = category;
+    $$("[data-filter]").forEach((button) =>
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.filter === category),
+      ),
+    );
     filteredPhotos =
       category === "all"
         ? photos
@@ -1218,19 +1297,16 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     });
     $("#gallery-count").textContent =
       `${String(filteredPhotos.length).padStart(2, "0")} MOMENTS`;
+    saveVisit();
   }
   $("#open-contact-sheet").addEventListener("click", () =>
     openDialog($("#contact-sheet")),
   );
   $$("[data-filter]").forEach((button) =>
     button.addEventListener("click", () => {
-      $$("[data-filter]").forEach((filter) =>
-        filter.setAttribute("aria-pressed", String(filter === button)),
-      );
       renderGallery(button.dataset.filter);
     }),
   );
-  renderGallery();
 
   function searchEntries() {
     const entries = [
@@ -1394,10 +1470,32 @@ import { createCalabiYauRenderer } from "./calabi-yau.mjs";
     }
   });
 
-  root.classList.add("js");
-  // Store only motion preferences. Never reuse visitor admission from the previous design.
+  function restoreVisit() {
+    restoring = true;
+    body.classList.add("restoring");
+    const destination = normalizeRoute(location.hash);
+    const position = visit.view === destination ? visit.scroll : 0;
+    visitorName = visit.name;
+    discovered = visit.discovered || destination === "gallery";
+    selectSlab(visit.slab);
+    renderGallery(visit.filter);
+    setView(destination);
+    void choosePhoto(Math.min(visit.photo, photos.length - 1), true);
+    setPhase("ready");
+    setBusy(false);
+    writeHash(destination, true);
+    welcomeVisitor();
+    window.scrollTo({ top: position, behavior: "instant" });
+    // Commit the restored layout before normal hover/navigation transitions resume.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        body.classList.remove("restoring");
+      }),
+    );
+    restoring = false;
+    saveVisit();
+  }
   setMotion();
-  selectSlab(0);
-  choosePhoto(0, true);
-  showEntry();
+  if (visit) restoreVisit();
+  else showEntry();
 })();
